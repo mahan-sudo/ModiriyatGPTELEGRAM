@@ -1390,12 +1390,25 @@ class TelegramBot:
 
     def panel_keyboard(self, state: dict) -> dict:
         return {"inline_keyboard": [
-            [{"text": "تنظیمات ⚙️", "callback_data": "panel:section:settings", "style": "primary"},
-             {"text": "آمار و گزارش 📊", "callback_data": "panel:section:stats", "style": "success"}],
-            [{"text": "راهنما 📖", "callback_data": "panel:section:help", "style": "success"},
-             {"text": "تنظیمات پیشرفته 🛠️", "callback_data": "panel:advanced", "style": "primary"}],
+            [{"text": "📊 آمار و گزارش", "callback_data": "panel:section:stats", "style": "success"},
+             {"text": "🧰 تنظیمات", "callback_data": "panel:section:settings", "style": "primary"}],
+            [{"text": "📚 راهنما", "callback_data": "panel:section:help", "style": "success"},
+             {"text": "⚙️ تنظیمات پیشرفته", "callback_data": "panel:advanced", "style": "primary"}],
             [{"text": "بستن پنل ❌", "callback_data": "panel:close", "style": "danger"}],
         ]}
+
+    def advanced_panel_text(self, state: dict) -> str:
+        welcome = "فعال" if state.get("welcome", True) else "غیرفعال"
+        rules = "فعال" if str(state.get("rules_text") or "").strip() else "غیرفعال"
+        anti_spam = "فعال" if state.get("anti_spam", True) else "غیرفعال"
+        return (
+            "╮── ⚙️ <b>تنظیمات پیشرفته</b>\n\n"
+            "┐─ 🏓 <b>وضعیت</b>\n"
+            f"<b>• خوش‌ آمدگویی:</b> {welcome}\n"
+            f"<b>• قوانین:</b> {rules}\n"
+            f"<b>• ضد اسپم:</b> {anti_spam}\n"
+            "┘─ 👇 <b>لطفا بخش مورد نظر را انتخاب کنید:</b>"
+        )
 
     def advanced_panel_keyboard(self, state: dict) -> dict:
         anti_spam = "روشن" if state.get("anti_spam", True) else "خاموش"
@@ -1406,24 +1419,24 @@ class TelegramBot:
              {"text": "عضویت اجباری 📣", "callback_data": "panel:section:forced_membership", "style": "primary"}],
             [{"text": "دعوت اجباری 👥", "callback_data": "panel:section:forced_invite", "style": "primary"},
              {"text": "ادمین‌ها 👮", "callback_data": "panel:section:admins", "style": "primary"}],
-            [{"text": f"ضد اسپم: {anti_spam} 🛡️", "callback_data": "panel:toggle:anti_spam", "style": "primary"}],
+            [{"text": "کلمات ممنوعه 🚫", "callback_data": "panel:section:banned_words", "style": "primary"},
+             {"text": f"ضد اسپم: {anti_spam} 🛡️", "callback_data": "panel:toggle:anti_spam", "style": "primary"}],
             [{"text": "کپچای ورود 🧩", "callback_data": "panel:section:captcha", "style": "primary"},
              {"text": "خوش‌آمد و قوانین 👋", "callback_data": "panel:section:welcome", "style": "primary"}],
-            [{"text": "کلمات ممنوعه 🚫", "callback_data": "panel:section:banned_words", "style": "primary"}],
-            [{"text": "شعر 📜", "callback_data": "panel:section:poem", "style": "success"},
-             {"text": "سخنگو 💬", "callback_data": "panel:section:talker", "style": "primary"},
+            [{"text": "سخنگو 💬", "callback_data": "panel:section:talker", "style": "primary"},
              {"text": "لیست‌ها 📋", "callback_data": "panel:section:lists", "style": "primary"}],
-            [{"text": f"🌍 زبان: {LANGUAGES.get(state.get('language', 'fa'), LANGUAGES['fa'])}", "callback_data": "panel:section:language", "style": "primary"}],
-            [{"text": "بازگشت↸", "callback_data": "panel:main", "style": "danger"},
+            [{"text": "شعر 📜", "callback_data": "panel:section:poem", "style": "primary"},
+             {"text": f"🌍 زبان: {LANGUAGES.get(state.get('language', 'fa'), LANGUAGES['fa'])}", "callback_data": "panel:section:language", "style": "primary"}],
+            [{"text": "بازگشت ↸", "callback_data": "panel:main", "style": "danger"},
              {"text": "بستن پنل ❌", "callback_data": "panel:close", "style": "danger"}],
         ]}
 
     @staticmethod
-    def back_keyboard(extra_rows: list[list[dict]] | None = None) -> dict:
+    def back_keyboard(extra_rows: list[list[dict]] | None = None, parent: str = "panel:advanced") -> dict:
         rows = list(extra_rows or [])
         rows.append(
             [
-                {"text": "🔙 بازگشت به پنل", "callback_data": "panel:main", "style": "primary"},
+                {"text": "بازگشت ↸", "callback_data": parent, "style": "danger"},
                 {"text": "بستن پنل ❌", "callback_data": "panel:close", "style": "danger"},
             ]
         )
@@ -1457,6 +1470,7 @@ class TelegramBot:
     def section_content(self, section: str, chat: dict, state: dict, page: int = 1) -> tuple[str, dict]:
         chat_id = chat["id"]
         title = html.escape(chat.get("title") or "گروه")
+        parent = "panel:main" if section in {"settings", "stats", "help"} else "panel:advanced"
 
         if section == "mute":
             muted = state.get("muted", {})
@@ -1481,7 +1495,7 @@ class TelegramBot:
                 f"<b>بن‌شده‌ها:</b> {len(state.get('banned', {}))} نفر"
             )
             extra = [[{"text": "🔊 حذف سکوت همه", "callback_data": "panel:unmute_all", "style": "success"}]] if muted else []
-            return text, self.back_keyboard(extra)
+            return text, self.back_keyboard(extra, parent=parent)
 
         if section == "warnings":
             warnings = state.get("warnings", {})
@@ -1512,7 +1526,7 @@ class TelegramBot:
             ]
             if warnings:
                 extra.append([{"text": "🧹 پاک کردن همه اخطارها", "callback_data": "panel:clear_warnings", "style": "danger"}])
-            return text, self.back_keyboard(extra)
+            return text, self.back_keyboard(extra, parent=parent)
 
         if section == "locks":
             locks = state.get("locks", {})
@@ -1533,7 +1547,7 @@ class TelegramBot:
                 nav.append({"text": "صفحه بعد ▶", "callback_data": f"panel:locks:{page + 1}", "style": "danger"})
             if nav:
                 rows.append(nav)
-            rows.append([{"text": "◀ بازگشت", "callback_data": "panel:main", "style": "danger"}])
+            rows.append([{"text": "بازگشت ↸", "callback_data": "panel:advanced", "style": "danger"}])
             page_names = {1: "بخش اول", 2: "بخش دوم", 3: "بخش سوم"}
             text = (
                 "پنل تنظیمات گروه :\n"
@@ -1555,7 +1569,7 @@ class TelegramBot:
             extra = []
             if state.get("forced_membership"):
                 extra = [[{"text": "❌ خاموش کردن عضویت اجباری", "callback_data": "panel:disable_forced_membership", "style": "danger"}]]
-            return text, self.back_keyboard(extra)
+            return text, self.back_keyboard(extra, parent=parent)
 
         if section == "forced_invite":
             count = int(state.get("forced_invite") or 0)
@@ -1572,7 +1586,7 @@ class TelegramBot:
             extra = []
             if count:
                 extra = [[{"text": "❌ خاموش کردن دعوت اجباری", "callback_data": "panel:disable_forced_invite", "style": "danger"}]]
-            return text, self.back_keyboard(extra)
+            return text, self.back_keyboard(extra, parent=parent)
 
         if section == "admins":
             try:
@@ -1585,7 +1599,7 @@ class TelegramBot:
                 body = "\n".join(lines) if lines else "ادمینی پیدا نشد."
             except Exception:
                 body = "نتونستم لیست ادمین‌ها رو بگیرم. مطمئن شو ربات ادمین گروهه."
-            return f"👮 <b>ادمین‌های گروه {title}</b>\n\n{body}", self.back_keyboard()
+            return f"👮 <b>ادمین‌های گروه {title}</b>\n\n{body}", self.back_keyboard(parent=parent)
 
         if section == "settings":
             locks = state.get("locks", {})
@@ -1612,7 +1626,7 @@ class TelegramBot:
             ]
             if (state.get("night_mode") or {}).get("enabled"):
                 rows.append([{"text": "🌙 خاموش کردن حالت شب", "callback_data": "panel:night_off", "style": "danger"}])
-            return text, self.back_keyboard(rows)
+            return text, self.back_keyboard(rows, parent=parent)
 
         if section == "captcha":
             text = (
@@ -1621,7 +1635,7 @@ class TelegramBot:
                 "وقتی روشن باشه، عضو جدید اول سکوت می‌شه و ربات یه عکس می‌فرسته؛ باید از بین سه دکمه گزینه درست رو بزنه تا سکوتش برداشته بشه. اشتباه بزنه سکوت می‌مونه و بعد از سه اشتباه به عنوان ربات حذف می‌شه."
             )
             rows = [[{"text": f"کپچای ورود: {self.on_off(bool(state.get('captcha')))}", "callback_data": "panel:toggle:captcha", "style": "success" if state.get('captcha') else "danger"}]]
-            return text, self.back_keyboard(rows)
+            return text, self.back_keyboard(rows, parent=parent)
 
         if section == "welcome":
             text = (
@@ -1634,7 +1648,7 @@ class TelegramBot:
                 "<code>تنظیم قوانین متن دلخواه</code>"
             )
             rows = [[{"text": f"خوش‌آمد: {self.on_off(bool(state.get('welcome', True)))}", "callback_data": "panel:toggle:welcome", "style": "success" if state.get('welcome', True) else "danger"}]]
-            return text, self.back_keyboard(rows)
+            return text, self.back_keyboard(rows, parent=parent)
 
         if section == "banned_words":
             words = state.get("banned_words", [])
@@ -1648,7 +1662,7 @@ class TelegramBot:
                 "<code>حذف کلمه ممنوعه کلمه</code>\n\n"
                 "پیام‌های اعضای عادی که این کلمات رو داشته باشن حذف می‌شن."
             )
-            return text, self.back_keyboard()
+            return text, self.back_keyboard(parent=parent)
 
         if section == "stats":
             stats = state.get("stats", {})
@@ -1678,7 +1692,7 @@ class TelegramBot:
                 f"⚠️ مجموع اخطارها: <b>{warnings_total}</b>\n\n"
                 f"🏆 <b>فعال‌ترین‌ها:</b>\n{top_lines}"
             )
-            return text, self.back_keyboard()
+            return text, self.back_keyboard(parent=parent)
 
         if section == "lists":
             try:
@@ -1712,7 +1726,7 @@ class TelegramBot:
                 [btn("پاسخ‌های خودکار", "auto_replies")],
                 [btn("فوروارد مجاز", "allowed_forwards"), btn("یوزرنیم مجاز", "allowed_usernames")],
                 [btn("پست زمانبندی شده", "scheduled")],
-                [{"text": "◀ بازگشت", "callback_data": "panel:main", "style": "danger"}],
+                [{"text": "بازگشت ↸", "callback_data": "panel:advanced", "style": "danger"}],
             ]
             return text, {"inline_keyboard": rows}
 
@@ -1720,7 +1734,7 @@ class TelegramBot:
             poem = fetch_random_poem()
             text = poem or "📜 الان نتونستم شعر بیارم؛ دوباره تلاش کن."
             rows = [[{"text": "📜 شعر بعدی", "callback_data": "panel:section:poem", "style": "success"}]]
-            return text, self.back_keyboard(rows)
+            return text, self.back_keyboard(rows, parent=parent)
 
         if section == "talker":
             mode = state.get("talk_mode", "smart")
@@ -1739,7 +1753,7 @@ class TelegramBot:
                  "style": "success" if mode == key else "primary"}
                 for key, label in labels.items()
             ]]
-            return text, self.back_keyboard(rows)
+            return text, self.back_keyboard(rows, parent=parent)
 
         if section == "language":
             current = state.get("language", "fa")
@@ -1754,17 +1768,17 @@ class TelegramBot:
                   "style": "success" if current == code else "primary"}]
                 for code, label in LANGUAGES.items()
             ]
-            return text, self.back_keyboard(rows)
+            return text, self.back_keyboard(rows, parent=parent)
 
         if section == "help":
-            return HELP_TEXT, self.back_keyboard()
+            return HELP_TEXT, self.back_keyboard(parent=parent)
 
         return self.panel_text(chat), self.panel_keyboard(state)
 
 
     def list_content(self, name: str, chat: dict, state: dict) -> tuple[str, dict]:
         chat_id = chat["id"]
-        back = [{"text": "◀ بازگشت به لیست‌ها", "callback_data": "panel:section:lists", "style": "danger"}]
+        back = [{"text": "بازگشت ↸", "callback_data": "panel:section:lists", "style": "danger"}]
         clearable = {"vip", "exempt", "filter_words", "muted", "banned", "warnings", "auto_replies", "allowed_usernames", "allowed_forwards", "scheduled"}
 
         def finish(title: str, body: str, hint: str = "") -> tuple[str, dict]:
@@ -1913,7 +1927,7 @@ class TelegramBot:
             return
 
         if data == "panel:advanced":
-            self.edit_message(chat_id, message_id, self.panel_text(chat), self.advanced_panel_keyboard(state))
+            self.edit_message(chat_id, message_id, self.advanced_panel_text(state), self.advanced_panel_keyboard(state))
             return
         if data == "panel:main":
             self.call("answerCallbackQuery", {"callback_query_id": callback["id"]})
@@ -3493,7 +3507,7 @@ class TelegramBot:
                     except Exception as exc:
                         result = f"❌ پیام فرستاده نشد: {html.escape(str(exc))}"
                     self.send_panel_message(chat["id"], result,
-                                            {"inline_keyboard": [[{"text": "🔙 بازگشت به پنل مالک", "callback_data": "owner:main", "style": "primary"}]]})
+                                            {"inline_keyboard": [[{"text": "بازگشت ↸", "callback_data": "owner:main", "style": "danger"}]]})
                     return
             if normalize_command_text(owner_text) in {"/owner", "پنل مالک", "پنل مدیریت ربات"}:
                 text_out, keyboard_out = self.owner_panel_content("main")
@@ -3706,7 +3720,7 @@ class TelegramBot:
         talker = self.state.get("talker_enabled", True)
         uptime = int(time.time() - self.started_at)
         hours, minutes = uptime // 3600, (uptime % 3600) // 60
-        back = [{"text": "🔙 بازگشت به پنل مالک", "callback_data": "owner:main", "style": "primary"}]
+        back = [{"text": "بازگشت ↸", "callback_data": "owner:main", "style": "danger"}]
         if section == "stats":
             text = (
                 "📊 <b>آمار کامل ربات</b>\n"
@@ -3800,7 +3814,7 @@ class TelegramBot:
                     {"text": "🧹 پاک کردن اخطارها", "callback_data": f"owner:group_clear_warn:{chat_id}", "style": "primary"},
                     {"text": "🚪 خروج ربات از گروه", "callback_data": f"owner:group_leave:{chat_id}", "style": "danger"},
                 ],
-                [{"text": "🔙 بازگشت به گروه‌ها", "callback_data": "owner:groups", "style": "primary"}],
+                [{"text": "بازگشت ↸", "callback_data": "owner:groups", "style": "danger"}],
             ]
             return text, {"inline_keyboard": rows}
         text = (
@@ -3832,7 +3846,7 @@ class TelegramBot:
                 {"text": "🧠 تست API سخنگو", "callback_data": "owner:api_test", "style": "primary"},
                 {"text": "🔄 ری‌استارت ربات", "callback_data": "owner:restart", "style": "danger"},
             ],
-            [{"text": "🔙 بازگشت به منوی ربات", "callback_data": "owner:menu", "style": "primary"}],
+            [{"text": "بازگشت ↸", "callback_data": "owner:menu", "style": "danger"}],
         ]
         return text, {"inline_keyboard": rows}
 
@@ -3926,7 +3940,7 @@ class TelegramBot:
             self.edit_message(
                 chat_id, message_id,
                 f"📣 <b>پیام همگانی فرستاده شد</b>\n\n✅ موفق: <b>{sent}</b> گروه\n❌ ناموفق: <b>{failed}</b> گروه",
-                {"inline_keyboard": [[{"text": "🔙 بازگشت به پنل مالک", "callback_data": "owner:main", "style": "primary"}]]},
+                {"inline_keyboard": [[{"text": "بازگشت ↸", "callback_data": "owner:main", "style": "danger"}]]},
             )
             return True
         elif action.startswith("group_talk:"):
@@ -3970,7 +3984,7 @@ class TelegramBot:
                 result = f"خروج انجام نشد: {html.escape(str(exc))}"
             self.call("answerCallbackQuery", {"callback_query_id": callback["id"]})
             self.edit_message(chat_id, message_id, result,
-                              {"inline_keyboard": [[{"text": "🔙 بازگشت به گروه‌ها", "callback_data": "owner:groups", "style": "primary"}]]})
+                              {"inline_keyboard": [[{"text": "بازگشت ↸", "callback_data": "owner:groups", "style": "danger"}]]})
             return
         elif action.startswith("group_leave:"):
             group_id = action.split(":", 1)[1]
@@ -3991,12 +4005,12 @@ class TelegramBot:
             elapsed = round(time.time() - started, 1)
             status = f"✅ API سخنگو سالمه ({elapsed} ثانیه)\n\nجواب تست: {reply}" if reply else "❌ API سخنگو جواب نداد؛ مغز محلی فعاله."
             self.edit_message(chat_id, message_id, f"🧠 <b>تست API سخنگو</b>\n━━━━━━━━━━━━━━\n\n{status}",
-                              {"inline_keyboard": [[{"text": "🔙 بازگشت به پنل مالک", "callback_data": "owner:main", "style": "primary"}]]})
+                              {"inline_keyboard": [[{"text": "بازگشت ↸", "callback_data": "owner:main", "style": "danger"}]]})
             return
         elif action == "restart":
             self.call("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "در حال ری‌استارت... 🔄"})
             self.edit_message(chat_id, message_id, "🔄 <b>ربات در حال ری‌استارته...</b>\nچند ثانیه دیگه برمی‌گرده.",
-                              {"inline_keyboard": [[{"text": "🔙 بازگشت به پنل مالک", "callback_data": "owner:main", "style": "primary"}]]})
+                              {"inline_keyboard": [[{"text": "بازگشت ↸", "callback_data": "owner:main", "style": "danger"}]]})
             self.save_state()
             threading.Timer(1.0, lambda: os.execv(sys.executable, [sys.executable, "-u"] + sys.argv)).start()
             return
