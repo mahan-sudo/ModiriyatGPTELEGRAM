@@ -1386,55 +1386,37 @@ class TelegramBot:
     # ---------- panel ----------
     def panel_text(self, chat: dict) -> str:
         title = html.escape(chat.get("title") or "گروه")
-        return (
-            "🛠️ <b>پنل مدیریت گروه</b>\n"
-            "━━━━━━━━━━━━━━\n"
-            f"📌 گروه: <b>{title}</b>\n\n"
-            "👇 یه بخش رو انتخاب کن:"
-        )
+        return f"╮── <b>پنل مدیریت</b> {title}"
 
     def panel_keyboard(self, state: dict) -> dict:
+        return {"inline_keyboard": [
+            [{"text": "تنظیمات ⚙️", "callback_data": "panel:section:settings", "style": "primary"},
+             {"text": "آمار و گزارش 📊", "callback_data": "panel:section:stats", "style": "success"}],
+            [{"text": "راهنما 📖", "callback_data": "panel:section:help", "style": "success"},
+             {"text": "تنظیمات پیشرفته 🛠️", "callback_data": "panel:advanced", "style": "primary"}],
+            [{"text": "بستن پنل ❌", "callback_data": "panel:close", "style": "danger"}],
+        ]}
+
+    def advanced_panel_keyboard(self, state: dict) -> dict:
         anti_spam = "روشن" if state.get("anti_spam", True) else "خاموش"
-        return {
-            "inline_keyboard": [
-                [
-                    {"text": "اخطارها ⚠️", "callback_data": "panel:section:warnings", "style": "primary"},
-                    {"text": "سکوت 🔇", "callback_data": "panel:section:mute", "style": "primary"},
-                ],
-                [
-                    {"text": "قفل‌ها 🔒", "callback_data": "panel:section:locks", "style": "primary"},
-                    {"text": "عضویت اجباری 📣", "callback_data": "panel:section:forced_membership", "style": "primary"},
-                ],
-                [
-                    {"text": "دعوت اجباری 👥", "callback_data": "panel:section:forced_invite", "style": "primary"},
-                    {"text": "ادمین‌ها 👮", "callback_data": "panel:section:admins", "style": "primary"},
-                ],
-                [
-                    {"text": f"ضد اسپم: {anti_spam} 🛡️", "callback_data": "panel:toggle:anti_spam", "style": "primary"},
-                    {"text": "تنظیمات ⚙️", "callback_data": "panel:section:settings", "style": "primary"},
-                ],
-                [
-                    {"text": "کپچای ورود 🧩", "callback_data": "panel:section:captcha", "style": "primary"},
-                    {"text": "خوش‌آمد و قوانین 👋", "callback_data": "panel:section:welcome", "style": "primary"},
-                ],
-                [
-                    {"text": "کلمات ممنوعه 🚫", "callback_data": "panel:section:banned_words", "style": "primary"},
-                    {"text": "آمار و گزارش 📊", "callback_data": "panel:section:stats", "style": "success"},
-                ],
-                [
-                    {"text": "شعر 📜", "callback_data": "panel:section:poem", "style": "success"},
-                    {"text": "سخنگو 💬", "callback_data": "panel:section:talker", "style": "primary"},
-                    {"text": "لیست‌ها 📋", "callback_data": "panel:section:lists", "style": "primary"},
-                ],
-                [
-                    {"text": f"🌍 زبان: {LANGUAGES.get(state.get('language', 'fa'), LANGUAGES['fa'])}", "callback_data": "panel:section:language", "style": "primary"},
-                ],
-                [
-                    {"text": "راهنما 📖", "callback_data": "panel:section:help", "style": "success"},
-                    {"text": "بستن پنل ❌", "callback_data": "panel:close", "style": "danger"},
-                ],
-            ]
-        }
+        return {"inline_keyboard": [
+            [{"text": "اخطارها ⚠️", "callback_data": "panel:section:warnings", "style": "primary"},
+             {"text": "سکوت 🔇", "callback_data": "panel:section:mute", "style": "primary"}],
+            [{"text": "قفل‌ها 🔒", "callback_data": "panel:section:locks", "style": "primary"},
+             {"text": "عضویت اجباری 📣", "callback_data": "panel:section:forced_membership", "style": "primary"}],
+            [{"text": "دعوت اجباری 👥", "callback_data": "panel:section:forced_invite", "style": "primary"},
+             {"text": "ادمین‌ها 👮", "callback_data": "panel:section:admins", "style": "primary"}],
+            [{"text": f"ضد اسپم: {anti_spam} 🛡️", "callback_data": "panel:toggle:anti_spam", "style": "primary"}],
+            [{"text": "کپچای ورود 🧩", "callback_data": "panel:section:captcha", "style": "primary"},
+             {"text": "خوش‌آمد و قوانین 👋", "callback_data": "panel:section:welcome", "style": "primary"}],
+            [{"text": "کلمات ممنوعه 🚫", "callback_data": "panel:section:banned_words", "style": "primary"}],
+            [{"text": "شعر 📜", "callback_data": "panel:section:poem", "style": "success"},
+             {"text": "سخنگو 💬", "callback_data": "panel:section:talker", "style": "primary"},
+             {"text": "لیست‌ها 📋", "callback_data": "panel:section:lists", "style": "primary"}],
+            [{"text": f"🌍 زبان: {LANGUAGES.get(state.get('language', 'fa'), LANGUAGES['fa'])}", "callback_data": "panel:section:language", "style": "primary"}],
+            [{"text": "بازگشت↸", "callback_data": "panel:main", "style": "danger"},
+             {"text": "بستن پنل ❌", "callback_data": "panel:close", "style": "danger"}],
+        ]}
 
     @staticmethod
     def back_keyboard(extra_rows: list[list[dict]] | None = None) -> dict:
@@ -1930,6 +1912,9 @@ class TelegramBot:
             self.delete_message(chat_id, message_id)
             return
 
+        if data == "panel:advanced":
+            self.edit_message(chat_id, message_id, self.panel_text(chat), self.advanced_panel_keyboard(state))
+            return
         if data == "panel:main":
             self.call("answerCallbackQuery", {"callback_query_id": callback["id"]})
             self.edit_message(chat_id, message_id, self.panel_text(chat), self.panel_keyboard(state))
