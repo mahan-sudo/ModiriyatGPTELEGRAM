@@ -17,6 +17,7 @@ import urllib.request
 import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 
 API_ROOT = "https://api.telegram.org"
@@ -1291,7 +1292,428 @@ def keep(text: str) -> str:
     return f"{_KEEP_OPEN}{text}{_KEEP_CLOSE}"
 
 
-def translate_ui(text: str, language: str) -> str:
+
+_FORMAT_PLACEHOLDER_RE = re.compile(r"\uE000\d+\uE001")
+_FORMAT_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+
+
+def _format_visible(line: str) -> str:
+    """Visible text of one assembled line; protected content counts as one mark."""
+    text = _FORMAT_PLACEHOLDER_RE.sub("▢", line)
+    text = _FORMAT_TAG_RE.sub("", text)
+    return html.unescape(text).strip(" \t\r\n\u200e\u200f\u202a\u202b\u202c")
+
+
+def _format_word_count(visible: str) -> int:
+    return sum(1 for token in visible.split() if any(ch.isalnum() for ch in token))
+
+
+def _is_format_separator(line: str) -> bool:
+    visible = _format_visible(line)
+    return len(visible) >= 3 and not any(ch.isalnum() for ch in visible) and all(
+        ch in "━─—–-~_=·• " for ch in visible
+    )
+
+
+def _bold_text_segments(fragment: str) -> str:
+    """Bold plain text segments without touching tags or protected content."""
+    parts = re.split(r"(<[^>]+>|\uE000\d+\uE001)", fragment)
+    out = []
+    protected_depth = 0
+    for part in parts:
+        if not part:
+            continue
+        if part.startswith("<"):
+            tag = re.match(r"</?\s*(b|a|code)\b", part)
+            if tag:
+                protected_depth = max(0, protected_depth + (-1 if part.startswith("</") else 1))
+            out.append(part)
+            continue
+        if _FORMAT_PLACEHOLDER_RE.fullmatch(part) or protected_depth:
+            out.append(part)
+            continue
+        match = re.match(r"^(\s*)(.*?)(\s*)$", part, re.S)
+        core = match.group(2) if match else part
+        if core and any(ch.isalnum() for ch in core):
+            out.append(f"{match.group(1)}<b>{core}</b>{match.group(3)}")
+        else:
+            out.append(part)
+    return "".join(out)
+
+
+def _bold_format_line(line: str) -> str:
+    stripped = line.lstrip()
+    return line[:len(line) - len(stripped)] + _bold_text_segments(stripped)
+
+
+def _bold_format_lead(line: str) -> str:
+    """Bold a bullet lead-in or a short label before ':' / '–'."""
+    visible = _format_visible(line)
+    if not visible or _is_format_separator(line):
+        return line
+    # Bullet lead-ins dictated by the owner, e.g. «• برای برداشتن سکوت – …».
+    # User-list entries also start with a bullet, so only treat the bullet as
+    # a lead-in when the rest is an instruction-like sentence, not an ID,
+    # protected name/code, or a short status.
+    bullet = re.match(r"^(\s*[•●▪️◂▸]\s*)(.+?)(\s*[–—-]\s*|\s*[:：]\s*)(.*)$", line)
+    if bullet and "<b>" not in bullet.group(2):
+        lead_visible = _format_visible(bullet.group(2))
+        rest_visible = _format_visible(bullet.group(4))
+        if (
+            2 <= len(lead_visible) <= 55
+            and not _FORMAT_PLACEHOLDER_RE.search(bullet.group(2))
+            and (
+                not rest_visible
+                or (len(rest_visible) >= 18 and not _FORMAT_PLACEHOLDER_RE.search(bullet.group(4)))
+            )
+        ):
+            return _bold_text_segments(line[:bullet.end(3)]) + bullet.group(4)
+    # Short labels: settings/stats/info/weather lines and similar.
+    colon = re.search(r"[:：]", line)
+    if colon:
+        label = line[:colon.end()]
+        label_visible = _format_visible(label)
+        value_visible = _format_visible(line[colon.end():])
+        if (
+            1 <= len(label_visible) <= 48
+            and _format_word_count(label_visible) <= 7
+            and not _FORMAT_PLACEHOLDER_RE.search(label)
+            and not any(mark in label_visible for mark in ".!?؟؛;")
+            and len(value_visible) <= 95
+            and "<b>" not in label
+        ):
+            return _bold_text_segments(label) + line[colon.end():]
+    # Non-bullet dash lead-ins whose value is a protected command/short text,
+    # e.g. «سکوت برحسب دقیقه – <code>…</code>» (code is a placeholder here).
+    dash = re.match(r"^(\s*.+?)(\s+[–—-]\s+)(.+)$", line)
+    if dash and not re.match(r"^\s*(?:[•●▪️◂▸👤]|\d+\s*[.)-])", line):
+        lead_visible = _format_visible(dash.group(1))
+        rest_visible = _format_visible(dash.group(3))
+        if (
+            2 <= len(lead_visible) <= 48
+            and _format_word_count(lead_visible) <= 7
+            and not _FORMAT_PLACEHOLDER_RE.search(dash.group(1))
+            and not any(mark in lead_visible for mark in ".!?؟؛;")
+            and len(rest_visible) <= 60
+            and "<b>" not in dash.group(1)
+        ):
+            return _bold_text_segments(line[:dash.end(2)]) + dash.group(3)
+    return line
+
+
+def _is_format_title(line: str, index: int, lines: list[str]) -> bool:
+    visible = _format_visible(line)
+    if not visible or _is_format_separator(line) or len(visible) > 95:
+        return False
+    if visible.startswith(("╮──", "┐─")):
+        return True
+    if visible.startswith("┘─"):
+        return False
+    colon = re.search(r"[:：]", line)
+    if colon and _format_visible(line[colon.end():]) and len(_format_visible(line[:colon.end()])) <= 48:
+        return False
+    if _format_entry_kind(line):
+        return False
+    if re.match(r"^[—–-]{2,}.*[—–-]{2,}$", visible):
+        return True
+    sentence_end = visible.rstrip(" \t😀😎🙂😊👋🌹✨🛡️💬🔐✅❌")
+    if sentence_end.endswith((".", "!", "?", "؟", "؛", ";", "。", "！", "？", "；")):
+        return False
+    previous = _format_visible(lines[index - 1]) if index else ""
+    following = _format_visible(lines[index + 1]) if index + 1 < len(lines) else ""
+    starts_marked = bool(re.match(r"^[^\w\s]{1,3}\s*\S", visible, re.UNICODE))
+    if "<b>" in line and (index == 0 or not previous or _is_format_separator(lines[index - 1]) or not following or visible.endswith((":", "："))):
+        return True
+    if visible.endswith((":", "：")) and len(visible) <= 70 and following:
+        return True
+    if index == 0 and following and (_is_format_separator(lines[index + 1]) or not following):
+        return True
+    if (not previous or _is_format_separator(lines[index - 1])) and starts_marked and (not following or _is_format_separator(lines[index + 1])):
+        return True
+    if "←" in visible and len(visible) <= 80:
+        return True
+    return False
+
+
+def _format_entry_kind(line: str) -> str | None:
+    visible = _format_visible(line)
+    if not visible or _is_format_separator(line):
+        return None
+    if visible.startswith(("┐─", "┘─")):
+        return None
+    if re.match(r"^[•●👤]\s*\S", visible):
+        # Instruction lead-ins are not list entries.
+        if "<b>" in line and re.search(r"[–—-]\s*</b>", line):
+            return None
+        if visible.endswith((":", "：")) and not _FORMAT_PLACEHOLDER_RE.search(line):
+            return None
+        return "bullet"
+    if re.match(r"^[0-9۰-۹٠-٩]+\s*[.)-]\s*\S", visible):
+        return "numbered"
+    if line.startswith(("  ", "\t")) and visible:
+        return "continuation"
+    if visible.startswith("🔗") and ("<a " in line or _FORMAT_PLACEHOLDER_RE.search(line)):
+        return "label"
+    colon = re.search(r"[:：]", line)
+    if colon:
+        label_visible = _format_visible(line[:colon.end()])
+        value_visible = _format_visible(line[colon.end():])
+        if (
+            1 <= len(label_visible) <= 48
+            and _format_word_count(label_visible) <= 7
+            and not _FORMAT_PLACEHOLDER_RE.search(line[:colon.end()])
+            and not any(mark in label_visible for mark in ".!?؟؛;")
+            and 0 < len(value_visible) <= 70
+            and not value_visible.endswith((".", "!", "?", "؟"))
+            and not (_format_word_count(label_visible) >= 4 and _FORMAT_PLACEHOLDER_RE.search(line[colon.end():]))
+            and not (len(label_visible) >= 9 and _FORMAT_PLACEHOLDER_RE.search(line[colon.end():]) and any(mark in label_visible for mark in "،,、，"))
+        ):
+            return "label"
+    return None
+
+
+def _wrap_format_lists(lines: list[str]) -> list[str]:
+    """Wrap list title + entries (or an entry block) in one closed quote."""
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        # A title directly followed (after blank/separator) by entries.
+        if _is_format_title(line, i, lines) and not _format_visible(line).startswith("┐─"):
+            j = i + 1
+            while j < len(lines) and (not _format_visible(lines[j]) or _is_format_separator(lines[j])):
+                j += 1
+            entries: list[int] = []
+            k = j
+            while k < len(lines):
+                kind = _format_entry_kind(lines[k])
+                if kind:
+                    entries.append(k)
+                    k += 1
+                    continue
+                # Stats/info style: a blank, a sub-title, then more entries
+                # belongs to the same quoted list.
+                if entries and not _format_visible(lines[k]):
+                    m = k + 1
+                    if m < len(lines) and _is_format_title(lines[m], m, lines):
+                        n = m + 1
+                        while n < len(lines) and (not _format_visible(lines[n]) or _is_format_separator(lines[n])):
+                            n += 1
+                        if n < len(lines) and _format_entry_kind(lines[n]):
+                            k = m + 1
+                            continue
+                break
+            label_entries = [idx for idx in entries if _format_entry_kind(lines[idx]) == "label"]
+            strong_entries = [idx for idx in entries if _format_entry_kind(lines[idx]) in {"bullet", "numbered"}]
+            if strong_entries or len(label_entries) >= 2:
+                end = k
+                if end < len(lines) and _is_format_separator(lines[end]):
+                    end += 1
+                block = lines[i:end]
+                while block and not _format_visible(block[-1]):
+                    block.pop()
+                out.append("<blockquote>" + "\n".join(block) + "</blockquote>")
+                i = end
+                continue
+            # Empty-list body: title + one plain sentence, hint stays outside.
+            if j < len(lines):
+                body = lines[j]
+                body_visible = _format_visible(body)
+                after = _format_visible(lines[j + 1]) if j + 1 < len(lines) else ""
+                after_next = lines[j + 2] if j + 2 < len(lines) else ""
+                after_is_status = bool(after_next and _format_entry_kind(after_next) == "label" and not _FORMAT_PLACEHOLDER_RE.search(after_next))
+                empty_markers = (
+                    "فعلاً", "خالی", "پیدا نشد", "ثبت نشده", "کسی توی این لیست نیست",
+                    "هیچ گروهی نیست", "empty", "no warnings yet", "no words yet",
+                    "no auto replies yet", "no scheduled posts yet", "no banned words yet",
+                    "no allowed", "no stats yet", "nobody", "not found", "isn't in any group",
+                    "пуст", "нет", "никто", "не найден", "ни в одной",
+                    "فارغة", "لا تحذيرات", "لا كلمات", "لا ردود", "لا منشورات",
+                    "لا أحد", "لا أسماء", "لا تحويلات", "ليس في أي مجموعة", "暂无", "为空", "还没有", "不在任何", "未找到",
+                )
+                if (
+                    body_visible
+                    and any(marker in body_visible.lower() for marker in empty_markers)
+                    and not _format_visible(line).endswith((":", "："))
+                    and not _is_format_title(body, j, lines)
+                    and len(body_visible) <= 110
+                    and not _FORMAT_PLACEHOLDER_RE.search(body)
+                    and "<code>" not in body
+                    and not _format_entry_kind(body)
+                    and (j + 1 >= len(lines) or not after)
+                    and not after_is_status
+                ):
+                    block = lines[i:j + 1]
+                    out.append("<blockquote>" + "\n".join(block) + "</blockquote>")
+                    i = j + 1
+                    continue
+        # Entry block without a title at the start of a message/chunk, or a
+        # long label block (user-info style) starting the message.
+        if i == 0 or not _format_visible(lines[i - 1]):
+            entries = []
+            k = i
+            while k < len(lines):
+                kind = _format_entry_kind(lines[k])
+                if kind:
+                    entries.append(k)
+                    k += 1
+                    continue
+                if entries and not _format_visible(lines[k]):
+                    m = k + 1
+                    if m < len(lines) and _is_format_title(lines[m], m, lines):
+                        n = m + 1
+                        while n < len(lines) and (not _format_visible(lines[n]) or _is_format_separator(lines[n])):
+                            n += 1
+                        if n < len(lines) and _format_entry_kind(lines[n]):
+                            k = m + 1
+                            continue
+                break
+            kinds = [_format_entry_kind(lines[idx]) for idx in entries]
+            strong = [idx for idx in entries if _format_entry_kind(lines[idx]) in {"bullet", "numbered"}]
+            single_chunk_entry = len(strong) == 1 and (
+                _format_visible(lines[strong[0]]).startswith("👤")
+                or _format_entry_kind(lines[strong[0]]) == "numbered"
+            )
+            if entries and (
+                (i == 0 and (len(strong) >= 2 or single_chunk_entry))
+                or (i == 0 and kinds.count("label") >= 3)
+            ):
+                block = lines[i:k]
+                while block and not _format_visible(block[-1]):
+                    block.pop()
+                out.append("<blockquote>" + "\n".join(block) + "</blockquote>")
+                i = k
+                continue
+        out.append(line)
+        i += 1
+    return out
+
+
+def format_bot_html(text: str) -> str:
+    """Apply the owner's Bold/Quote style to an assembled, translated text.
+
+    Protected user content, commands and mentions are placeholders at this
+    point, so they are never rewritten. Existing formatting is preserved.
+    """
+    if not text:
+        return text
+    def _per_line_bold(match: re.Match) -> str:
+        inner = match.group(1)
+        if "\n" not in inner:
+            return match.group(0)
+        return "\n".join(f"<b>{part}</b>" if part.strip() else part for part in inner.split("\n"))
+
+    text = re.sub(r"<b>(.*?)</b>", _per_line_bold, text, flags=re.S)
+    # A list title immediately before an existing quote belongs inside it.
+    text = re.sub(
+        r"(?m)^([^\n]*(?:╮──[^\n]*|[:：])\s*)\n(<blockquote>)",
+        r"\2\1\n",
+        text,
+    )
+    segments = re.split(r"(<blockquote>.*?</blockquote>)", text, flags=re.S)
+    formatted_segments: list[str] = []
+    for segment in segments:
+        if not segment:
+            continue
+        quoted = segment.startswith("<blockquote>") and segment.endswith("</blockquote>")
+        inner = segment[len("<blockquote>"):-len("</blockquote>")] if quoted else segment
+        lines = inner.split("\n")
+        bolded: list[str] = []
+        explanatory = False
+        paragraph = False
+        nonblank = [item for item in lines if _format_visible(item)]
+        for index, line in enumerate(lines):
+            visible = _format_visible(line)
+            if visible.startswith("┘─"):
+                explanatory = True
+            elif not visible or visible.startswith(("╮──", "┐─")) or "<blockquote>" in line:
+                explanatory = False
+            if not visible:
+                paragraph = False
+                bolded.append(line)
+                continue
+            if explanatory:
+                bolded.append(_bold_format_line(line))
+                continue
+            previous = _format_visible(lines[index - 1]) if index else ""
+            colon = re.search(r"[:：]", line)
+            labelled = bool(
+                colon
+                and len(_format_visible(line[:colon.end()])) <= 48
+                and _format_word_count(_format_visible(line[:colon.end()])) <= 7
+                and _format_visible(line[colon.end():])
+            )
+            sentence_like = (
+                not labelled
+                and (len(visible) >= 20 or (len(visible) >= 12 and any("\u4e00" <= ch <= "\u9fff" for ch in visible)))
+                and (_format_word_count(visible) >= 4 or len(visible) >= 28 or any("\u4e00" <= ch <= "\u9fff" for ch in visible))
+                and (
+                    any(mark in visible for mark in ".!?؟؛;。！？；")
+                    or (_format_word_count(visible) >= 6 and not visible[-1].isalnum())
+                )
+                and not _format_entry_kind(line)
+                and not visible.startswith(("•", "●", "👤"))
+                and not re.match(r"^[0-9۰-۹٠-٩]+\s*[.)-]", visible)
+            )
+            # A separated explanatory paragraph in a section/owner/private
+            # message: bold it and its continuation lines, but stop before
+            # label/instruction lines so only their lead-in is bold.
+            if (
+                sentence_like
+                and index > 0
+                and (not previous or _is_format_separator(lines[index - 1]))
+                and any(_format_visible(item) for item in lines[:index])
+            ):
+                paragraph = True
+            if paragraph and not _format_entry_kind(line):
+                bolded.append(_bold_format_line(line))
+                continue
+            paragraph = False
+            # Head line of a short multi-line notice/intro, and a lone
+            # bullet notice, are titles rather than body text.
+            bullet_notice = (
+                visible.startswith("•")
+                and not _FORMAT_PLACEHOLDER_RE.search(line)
+                and visible.rstrip(" •").endswith((".", "!", "؟", "?"))
+            )
+            greeting_head = (
+                len(visible) <= 45
+                and ("!" in visible or "！" in visible)
+                and not _FORMAT_PLACEHOLDER_RE.search(line)
+            )
+            head_line = (
+                index == 0
+                and len(nonblank) >= 2
+                and 8 <= len(visible) <= 110
+                and not _FORMAT_PLACEHOLDER_RE.search(line)
+                and (
+                    bullet_notice
+                    or greeting_head
+                    or (
+                        bool(re.match(r"^[^\w\s]{1,3}\s*\S", visible, re.UNICODE))
+                        and not _format_entry_kind(line)
+                    )
+                )
+            )
+            lone_bullet = len(nonblank) == 1 and visible.startswith("•")
+            if _is_format_title(line, index, lines) or head_line or lone_bullet:
+                bolded.append(_bold_format_line(line))
+                # The sentence right after a greeting head line belongs to
+                # the same intro block.
+                if head_line and ("!" in visible or "！" in visible):
+                    paragraph = True
+            else:
+                bolded.append(_bold_format_lead(line))
+        if not quoted:
+            bolded = _wrap_format_lists(bolded)
+        result = "\n".join(bolded)
+        formatted_segments.append(f"<blockquote>{result}</blockquote>" if quoted else result)
+    result = "".join(formatted_segments)
+    result = re.sub(r"</b>([ \t]+)<b>", r"\1", result)
+    return result.replace("</b><b>", "")
+
+
+def translate_ui(text: str, language: str, format_html: bool = False) -> str:
     if not text:
         return text
     protected: list[str] = []
@@ -1320,6 +1742,11 @@ def translate_ui(text: str, language: str) -> str:
         for phrase, translations in _SORTED_PHRASES:
             if "<code>" not in phrase and "</code>" not in phrase and phrase in text:
                 text = text.replace(phrase, translations[index])
+    elif format_html:
+        # Persian needs the same protection before formatting.
+        text = _PROTECT_RE.sub(lambda m: stash(m.group(0)), text)
+    if format_html:
+        text = format_bot_html(text)
     for i, value in enumerate(protected):
         text = text.replace(f"\uE000{i}\uE001", value)
     return text
@@ -1703,24 +2130,32 @@ def fetch_word_meaning(word: str) -> str | None:
         for header in ("برابر پارسی", "مترادف " + word, "متضاد " + word):
             if sections.get(header):
                 value = " ".join(sections[header]).lstrip(": ").strip()
-                parts.append(f"{header} :\n{html.escape(value[:300])}")
+                parts.append(f"<b>{header} :</b>\n{html.escape(value[:300])}")
         parts.append("——————————")
         if sections.get("لغت نامه دهخدا"):
             dehkhoda = " ".join(sections["لغت نامه دهخدا"])[:700]
-            parts.append(f"📜 معنی {html.escape(word)} در فرهنگ دهخدا 📜\n{html.escape(dehkhoda)}")
+            parts.append(f"<b>📜 معنی {html.escape(word)} در فرهنگ دهخدا 📜</b>\n{html.escape(dehkhoda)}")
         for header in ("فرهنگ معین", "فرهنگ عمید", "فرهنگ فارسی"):
             if sections.get(header):
                 value = " ".join(sections[header])[:400]
-                parts.append(f"📖 {header} :\n{html.escape(value)}")
+                parts.append(f"<b>📖 {header} :</b>\n{html.escape(value)}")
                 break
         suggestions = [line for line in sections.get("پیشنهاد کاربران", []) if 15 <= len(line) <= 120][:3]
         if suggestions:
             parts.append("——————————")
-            parts.append(f"📌 معنی {html.escape(word)} در تعاریف تایید نشده\n")
-            parts.extend(f"● {html.escape(line)}" for line in suggestions)
+            quoted = "\n".join(f"● {html.escape(line)}" for line in suggestions)
+            parts.append(
+                f"<b>📌 معنی {html.escape(word)} در تعاریف تایید نشده</b>\n\n"
+                f"<blockquote>{quoted}</blockquote>"
+            )
         if len(parts) <= 2:
             return None
-        return "\n\n".join(parts)[:3500]
+        result = "\n\n".join(parts)
+        if len(result) > 3500:
+            result = result[:3500]
+            if "<blockquote>" in result and "</blockquote>" not in result:
+                result = result[:3486] + "</blockquote>"
+        return result
     except Exception as exc:
         print(f"Meaning API error: {exc}", file=sys.stderr, flush=True)
         return None
@@ -2133,10 +2568,12 @@ class TelegramBot:
         reply_markup: dict | None = None,
         reply_to_message_id: int | None = None,
         translate: bool = True,
+        _prepared: bool = False,
     ) -> dict:
         language = self.group_language(chat_id)
-        text = translate_ui(text, language) if translate else translate_ui(text, "fa")
-        reply_markup = translate_keyboard(reply_markup, language)
+        if not _prepared:
+            text = translate_ui(text, language, format_html=True) if translate else translate_ui(text, "fa", format_html=True)
+            reply_markup = translate_keyboard(reply_markup, language)
         payload: dict = {
             "chat_id": chat_id,
             "text": text,
@@ -2151,19 +2588,120 @@ class TelegramBot:
         return self.call("sendMessage", payload)
 
     @staticmethod
-    def rich_blocks(text: str, reply_markup: dict | None = None) -> list[dict]:
-        """Build Rich Message blocks with the buttons inside the message body.
+    def _rich_inline(fragment: str):
+        """Parse one line of Telegram HTML into RichText nodes."""
+        class _Parser(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.root: list = []
+                self.stack: list[list] = [self.root]
 
-        This is the Bot API 10.3 style used by bots like TGGuard: the
-        buttons are pill-shaped and live inside the text bubble instead of
-        in an inline keyboard below the message.
+            def handle_starttag(self, tag, attrs):
+                if tag in {"br", "hr"}:
+                    return
+                node = (tag, dict(attrs), [])
+                self.stack[-1].append(node)
+                self.stack.append(node[2])
+
+            def handle_startendtag(self, tag, attrs):
+                return
+
+            def handle_endtag(self, tag):
+                if len(self.stack) > 1:
+                    self.stack.pop()
+
+            def handle_data(self, data):
+                if data:
+                    self.stack[-1].append(data)
+
+        def plain(nodes) -> str:
+            out = []
+            for node in nodes:
+                out.append(node if isinstance(node, str) else plain(node[2]))
+            return "".join(out)
+
+        def convert(nodes):
+            out = []
+            for node in nodes:
+                if isinstance(node, str):
+                    if node:
+                        out.append(node)
+                    continue
+                tag, attrs, children = node
+                inner = convert(children)
+                if tag in {"b", "strong"}:
+                    out.append({"type": "bold", "text": inner})
+                elif tag in {"i", "em"}:
+                    out.append({"type": "italic", "text": inner})
+                elif tag == "u":
+                    out.append({"type": "underline", "text": inner})
+                elif tag in {"s", "del", "strike"}:
+                    out.append({"type": "strikethrough", "text": inner})
+                elif tag == "code":
+                    out.append({"type": "code", "text": plain(children)})
+                elif tag in {"tg-spoiler", "spoiler"}:
+                    out.append({"type": "spoiler", "text": inner})
+                elif tag == "a":
+                    href = str(attrs.get("href") or "")
+                    mention = re.fullmatch(r"tg://user\?id=(\d+)", href)
+                    if mention:
+                        out.append({
+                            "type": "text_mention",
+                            "text": inner,
+                            "user": {"id": int(mention.group(1)), "first_name": plain(children) or "User"},
+                        })
+                    elif href:
+                        out.append({"type": "url", "text": inner, "url": href})
+                    else:
+                        out.extend(inner if isinstance(inner, list) else [inner])
+                else:
+                    out.extend(inner if isinstance(inner, list) else [inner])
+            # Merge neighbouring plain strings and unwrap a single node.
+            merged: list = []
+            for item in out:
+                if isinstance(item, str) and merged and isinstance(merged[-1], str):
+                    merged[-1] += item
+                elif item != "":
+                    merged.append(item)
+            if len(merged) == 1:
+                return merged[0]
+            return merged
+
+        parser = _Parser()
+        try:
+            parser.feed(fragment)
+            parser.close()
+        except Exception:
+            return html.unescape(re.sub(r"<[^>]+>", "", fragment))
+        return convert(parser.root)
+
+    @staticmethod
+    def rich_blocks(text: str, reply_markup: dict | None = None) -> list[dict]:
+        """Build Rich Message blocks, preserving Bold/Quote/code/mentions.
+
+        Buttons stay inside the message body (Bot API Rich Messages);
+        each HTML line becomes a paragraph and a <blockquote> becomes a
+        real blockquote block containing its title and entries.
         """
-        plain = html.unescape(re.sub(r"<[^>]+>", "", text))
         blocks: list[dict] = []
-        for line in plain.split("\n"):
-            line = line.strip()
-            if line:
-                blocks.append({"type": "paragraph", "text": line})
+
+        def paragraphs(fragment: str) -> list[dict]:
+            out = []
+            for line in fragment.split("\n"):
+                if line.strip():
+                    out.append({"type": "paragraph", "text": TelegramBot._rich_inline(line.strip())})
+            return out
+
+        for segment in re.split(r"(<blockquote>.*?</blockquote>)", text, flags=re.S):
+            if not segment:
+                continue
+            if segment.startswith("<blockquote>") and segment.endswith("</blockquote>"):
+                inner = segment[len("<blockquote>"):-len("</blockquote>")]
+                quote_blocks = paragraphs(inner)
+                if quote_blocks:
+                    blocks.append({"type": "blockquote", "blocks": quote_blocks})
+            else:
+                blocks.extend(paragraphs(segment))
         rows = (reply_markup or {}).get("inline_keyboard") or []
         for row in rows:
             buttons = []
@@ -2186,10 +2724,12 @@ class TelegramBot:
         text: str,
         reply_markup: dict | None = None,
         reply_to_message_id: int | None = None,
+        _prepared: bool = False,
     ) -> dict:
         language = self.group_language(chat_id)
-        text = translate_ui(text, language)
-        reply_markup = translate_keyboard(reply_markup, language)
+        if not _prepared:
+            text = translate_ui(text, language, format_html=True)
+            reply_markup = translate_keyboard(reply_markup, language)
         payload: dict = {
             "chat_id": chat_id,
             "rich_message": {"blocks": self.rich_blocks(text, reply_markup), "is_rtl": language in {"fa", "ar"}},
@@ -2207,16 +2747,22 @@ class TelegramBot:
         text: str,
         reply_markup: dict | None = None,
         reply_to_message_id: int | None = None,
+        _prepared: bool = False,
     ) -> dict:
+        if not _prepared:
+            language = self.group_language(chat_id)
+            text = translate_ui(text, language, format_html=True)
+            reply_markup = translate_keyboard(reply_markup, language)
         try:
-            return self.send_rich_message(chat_id, text, reply_markup, reply_to_message_id)
+            return self.send_rich_message(chat_id, text, reply_markup, reply_to_message_id, _prepared=True)
         except Exception:
-            # Older clients / API errors: fall back to a classic inline keyboard.
-            return self.send_message(chat_id, text, reply_markup, reply_to_message_id)
+            # Older clients / API errors: fall back to a classic inline keyboard
+            # with the same prepared text (never translate user content twice).
+            return self.send_message(chat_id, text, reply_markup, reply_to_message_id, _prepared=True)
 
     def edit_message(self, chat_id: int, message_id: int, text: str, reply_markup: dict | None = None) -> None:
         language = self.group_language(chat_id)
-        text = translate_ui(text, language)
+        text = translate_ui(text, language, format_html=True)
         reply_markup = translate_keyboard(reply_markup, language)
         try:
             self.call(
@@ -2243,7 +2789,7 @@ class TelegramBot:
             self.call("editMessageText", payload)
         except Exception:
             # If the panel message cannot be edited, send a fresh one.
-            self.send_panel_message(chat_id, text, reply_markup)
+            self.send_panel_message(chat_id, text, reply_markup, _prepared=True)
 
     def delete_message(self, chat_id: int, message_id: int) -> bool:
         try:
@@ -4067,7 +4613,7 @@ class TelegramBot:
     def send_photo(self, chat_id: int, photo_url: str, caption: str, reply_markup: dict | None = None,
                    reply_to_message_id: int | None = None) -> dict:
         language = self.group_language(chat_id)
-        caption = translate_ui(caption, language)
+        caption = translate_ui(caption, language, format_html=True)
         payload: dict = {"chat_id": chat_id, "photo": photo_url, "caption": caption, "parse_mode": "HTML"}
         if reply_markup:
             payload["reply_markup"] = translate_keyboard(reply_markup, language)
