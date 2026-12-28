@@ -1474,25 +1474,38 @@ class TelegramBot:
 
         if section == "mute":
             muted = state.get("muted", {})
-            if muted:
-                def mute_line(user_id, value):
-                    suffix = ""
-                    if isinstance(value, dict) and value.get("until"):
-                        remaining = int(value["until"]) - int(time.time())
+            banned = state.get("banned", {})
+            people = {}
+            for user_id, value in muted.items():
+                people[str(user_id)] = {"name": self.muted_name(value), "status": ["سکوت"], "until": value.get("until") if isinstance(value, dict) else None}
+            for user_id, name in banned.items():
+                item = people.setdefault(str(user_id), {"name": str(name), "status": [], "until": None})
+                if "بن" not in item["status"]:
+                    item["status"].append("بن")
+            if people:
+                def person_line(user_id, info):
+                    status = " ، ".join(info["status"])
+                    if info.get("until"):
+                        remaining = int(info["until"]) - int(time.time())
                         if remaining > 0:
-                            suffix = f" — ⏰ {max(1, remaining // 60)} دقیقه دیگه آزاد می‌شه"
-                    return f"• {html.escape(self.muted_name(value))} (<code>{user_id}</code>){suffix}"
-                lines = "\n".join(mute_line(user_id, value) for user_id, value in list(muted.items())[:20])
+                            status += f" ({max(1, remaining // 60)} دقیقه)"
+                    return f"• {html.escape(str(info['name']))} – <code>{html.escape(str(user_id))}</code> ({status})"
+                lines = "\n".join(person_line(user_id, info) for user_id, info in list(people.items())[:20])
             else:
-                lines = "فعلاً کسی توی لیست سکوت ربات نیست."
+                lines = "فعلاً کسی سکوت یا بن نشده."
             text = (
-                "🔇 <b>بخش سکوت</b>\n\n"
-                "برای سکوت کردن، روی پیام عضو ریپلای کن و بنویس <code>سکوت</code>\n"
-                "سکوت زمان‌دار: ریپلای + <code>سکوت ۱۰ دقیقه</code> / <code>سکوت ۲ ساعت</code> / <code>سکوت ۱ روز</code>\n"
-                "برای برداشتن سکوت، ریپلای کن و بنویس <code>حذف سکوت</code>\n"
-                "بن کردن: ریپلای + <code>بن</code> — حذف بن: ریپلای + <code>حذف بن</code>\n\n"
-                f"<b>سکوت‌شده‌ها:</b>\n{lines}\n\n"
-                f"<b>بن‌شده‌ها:</b> {len(state.get('banned', {}))} نفر"
+                "╮── 🔇 <b>تنظیمات پیشرفته سکوت</b>\n"
+                "┐─ 📚 <b>دستورها</b>\n"
+                "<b>• برای سکوت دادن –</b> روی کاربر ریپلای کن و بنویس <code>سکوت</code>\n"
+                "<b>• برای سکوت زمان‌دار –</b> روی کاربر ریپلای کن سپس:\n"
+                "سکوت برحسب دقیقه – <code>سکوت 10 دقیقه</code>\n"
+                "سکوت برحسب ساعت – <code>سکوت 2 ساعت</code>\n"
+                "سکوت برحسب روزانه – <code>سکوت 1 روز</code>\n"
+                "<b>• برای برداشتن سکوت –</b> روی کاربر ریپلای کن و بنویس <code>حذف سکوت</code>\n\n"
+                "<b>• برای بن کردن –</b> روی کاربر ریپلای کن و بنویس <code>بن</code>\n"
+                "┘─ <b>در این بخش شما قادر هستید\n"
+                "کاربر را سکوت کنید و از گروه بن کنید:</b>\n\n"
+                f"<blockquote>╮── <b>افرادی که سکوت و بن شدند:</b>\n{lines}</blockquote>"
             )
             extra = [[{"text": "🔊 حذف سکوت همه", "callback_data": "panel:unmute_all", "style": "success"}]] if muted else []
             return text, self.back_keyboard(extra, parent=parent)
@@ -1501,20 +1514,22 @@ class TelegramBot:
             warnings = state.get("warnings", {})
             if warnings:
                 lines = "\n".join(
-                    f"• {html.escape(str(info.get('name', 'کاربر')))}: {info.get('count', 0)} اخطار"
-                    for info in list(warnings.values())[:20]
+                    f"• {html.escape(str(info.get('name', 'کاربر')))} – <code>{html.escape(str(user_id))}</code>"
+                    for user_id, info in list(warnings.items())[:20]
                 )
             else:
                 lines = "فعلاً اخطاری ثبت نشده."
             limit = max(1, min(int(state.get("warning_limit") or 3), 10))
             punishment = "بن 🚫" if state.get("warning_punishment") == "ban" else "سکوت 🔇"
             text = (
-                "⚠️ <b>بخش اخطارها</b>\n\n"
-                "روی پیام عضو ریپلای کن و بنویس <code>اخطار</code>\n"
-                "برای پاک کردن اخطارهای یک نفر، روی پیامش ریپلای کن و بنویس <code>حذف اخطار</code>\n"
-                f"حد اخطار: <b>{limit}</b> — مجازات رسیدن به حد: <b>{punishment}</b>\n"
-                "با دستور هم می‌تونی تنظیم کنی: <code>حد اخطار ۵</code> و <code>مجازات اخطار بن</code> یا <code>مجازات اخطار سکوت</code>\n\n"
-                f"<b>اخطارهای ثبت‌شده:</b>\n{lines}"
+                "╮── ⚠️ <b>تنظیمات پیشرفته اخطار‌ها</b>\n\n"
+                "┐─ 📚 <b>دستورها</b>\n"
+                "<b>• برای اخطار دادن –</b> روی کاربر ریپلای کن و <code>بنویس اخطار</code>\n"
+                "<b>• برای حذف اخطار –</b> روی کاربر ریپلای کن و بنویس <code>حذف اخطار</code>\n"
+                "┘─ <b>در این بخش شما قادر هستید\n"
+                "تعداد اخطار و حالت اخطار را تنظیم کنید:</b>\n\n"
+                "╮── افرادی که اخطار گرفتن:\n"
+                f"<blockquote>{lines}</blockquote>"
             )
             extra = [
                 [
